@@ -1,5 +1,6 @@
 mod disguise;
 mod mahjong;
+pub mod minimal;
 mod theme;
 pub mod ui;
 use crossterm::event::{KeyCode as Key, KeyEvent, KeyEventKind, KeyModifiers};
@@ -119,6 +120,7 @@ pub struct App {
     online: usize,
     room_index: usize,
     mode: Mode,
+    minimal: Option<minimal::Console>,
     input: String,
     cursor: usize,
     point: Point,
@@ -147,6 +149,7 @@ impl App {
             online: 0,
             room_index: 0,
             mode: Mode::Normal,
+            minimal: None,
             input: String::new(),
             cursor: 0,
             point: CENTER,
@@ -171,6 +174,7 @@ impl App {
                 self.online = online;
                 if self.name.is_empty() || self.table.take().is_some() {
                     self.mode = Mode::Normal;
+                    self.reset_console();
                     self.selected.clear();
                     self.exchange.clear();
                     self.input.clear();
@@ -179,6 +183,10 @@ impl App {
                 self.name = name;
             }
             Event::Table(t) => {
+                if self.table.is_none() {
+                    self.reset_console();
+                    self.input.clear();
+                }
                 let old = self.table.as_deref();
                 if let Some(b) = &t.board
                     && old.is_none_or(|o| o.phase != t.phase)
@@ -314,6 +322,12 @@ impl App {
             self.quit = true;
             return None;
         }
+        if event.code == Key::F(2) {
+            if event.kind == KeyEventKind::Press {
+                self.theme.toggle();
+            }
+            return None;
+        }
         if event.code == Key::F(7) {
             if event.kind == KeyEventKind::Press {
                 self.choosing_scene = !self.choosing_scene;
@@ -331,9 +345,14 @@ impl App {
             }
             return None;
         }
-        if event.code == Key::F(2) {
-            self.theme.toggle();
+        if event.code == Key::F(6) {
+            if event.kind == KeyEventKind::Press {
+                self.toggle_console();
+            }
             return None;
+        }
+        if self.minimal.is_some() {
+            return self.console_key(event.code);
         }
         self.error.clear();
         let key = match event.code {
@@ -404,22 +423,7 @@ impl App {
             Key::Char('c') => self.selected.clear(),
             _ if t.turn != t.me => self.error = "还没轮到你，可提前选牌".into(),
             Key::Char('p') | Key::Char('0') => return Some(Action::Pass),
-            Key::Char('h') | Key::Tab => {
-                let choices = hints(&t.hand, t.last.as_ref().and_then(|(_, v)| classify(v)));
-                if choices.is_empty() {
-                    self.selected.clear();
-                    self.error = "没有能压过的牌，按 P 过牌".into();
-                } else {
-                    let cards = &choices[self.next_hint % choices.len()];
-                    self.next_hint += 1;
-                    self.selected = cards.iter().copied().collect();
-                    self.cursor = t
-                        .hand
-                        .iter()
-                        .position(|c| self.selected.contains(c))
-                        .unwrap_or(0);
-                }
-            }
+            Key::Char('h') | Key::Tab => self.hint(),
             Key::Enter => {
                 if self.selected.is_empty() {
                     self.error = "先按空格选牌，或按 H 获取提示".into();
@@ -430,6 +434,24 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn hint(&mut self) {
+        let t = self.table.as_ref().unwrap();
+        let choices = hints(&t.hand, t.last.as_ref().and_then(|(_, v)| classify(v)));
+        if choices.is_empty() {
+            self.selected.clear();
+            self.error = "没有能压过的牌，按 P 过牌".into();
+        } else {
+            let cards = &choices[self.next_hint % choices.len()];
+            self.next_hint += 1;
+            self.selected = cards.iter().copied().collect();
+            self.cursor = t
+                .hand
+                .iter()
+                .position(|c| self.selected.contains(c))
+                .unwrap_or(0);
+        }
     }
 
     fn board_key(&mut self, key: Key) -> Option<Action> {

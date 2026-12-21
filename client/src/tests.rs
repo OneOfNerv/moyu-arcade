@@ -29,7 +29,9 @@ fn luminance(color: Color) -> f64 {
 }
 
 fn check_theme(a: &mut App) {
-    for _ in 0..2 {
+    use theme::Theme::*;
+    for expected in [Charcoal, Paper, Mono, VsCode] {
+        assert_eq!(a.theme, expected);
         let palette = a.theme.palette();
         for (w, h) in [(48, 5), (80, 10), (64, 22), (100, 30)] {
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -41,6 +43,17 @@ fn check_theme(a: &mut App) {
                     .any(|c| c.bg == palette.canvas || c.bg == palette.panel)
             );
             for c in &buf.content {
+                if expected == Mono {
+                    for color in [c.fg, c.bg] {
+                        if color == Color::Reset && c.symbol().trim().is_empty() {
+                            continue;
+                        }
+                        assert!(
+                            matches!(color, Color::Rgb(0, 0, 0) | Color::Rgb(255, 255, 255)),
+                            "unexpected color {c:?}"
+                        );
+                    }
+                }
                 if c.symbol().trim().is_empty() || "─│╭╮╰╯".contains(c.symbol()) {
                     continue;
                 }
@@ -52,6 +65,35 @@ fn check_theme(a: &mut App) {
         let theme = a.theme;
         assert_eq!(press(a, Key::F(2)), None);
         assert_ne!(a.theme, theme);
+    }
+    assert_eq!(a.theme, Charcoal);
+}
+
+#[test]
+fn compact_themes_distinguish_cursor_from_selection() {
+    use ratatui::style::Modifier;
+    let mut a = playing();
+    press(&mut a, Key::Char(' '));
+    press(&mut a, Key::Right);
+    for theme in [theme::Theme::Mono, theme::Theme::VsCode] {
+        a.theme = theme;
+        let mut terminal = Terminal::new(TestBackend::new(48, 5)).unwrap();
+        for cursor_selected in [false, true] {
+            terminal.draw(|f| ui::draw(f, &a)).unwrap();
+            let cells = terminal.backend().buffer();
+            let threes = (0..48)
+                .map(|x| &cells[(x, 2)])
+                .filter(|cell| cell.symbol() == "3")
+                .collect::<Vec<_>>();
+            let [selected, cursor, normal] = threes.as_slice() else {
+                panic!("missing cards")
+            };
+            assert_ne!(selected.bg, normal.bg);
+            assert_eq!(cursor.bg == selected.bg, cursor_selected);
+            assert!(cursor.modifier.contains(Modifier::UNDERLINED));
+            assert!(!selected.modifier.contains(Modifier::UNDERLINED));
+            press(&mut a, Key::Char(' '));
+        }
     }
 }
 
@@ -74,6 +116,13 @@ fn palettes_cover_login_lobby_table_and_overlays() {
     });
     check_theme(&mut a);
     assert!(render(&a, 64, 22).contains("退出"));
+    press(&mut a, Key::Char('1'));
+    check_theme(&mut a);
+    press(&mut a, Key::F(7));
+    check_theme(&mut a);
+    press(&mut a, Key::Esc);
+    press(&mut a, Key::F(6));
+    check_theme(&mut a);
     let mut a = playing();
     press(&mut a, Key::Right);
     press(&mut a, Key::Char(' '));
@@ -106,6 +155,107 @@ fn palettes_cover_login_lobby_table_and_overlays() {
 
 fn press(a: &mut App, k: Key) -> Option<Action> {
     a.key(KeyEvent::new(k, KeyModifiers::NONE))
+}
+
+fn command(a: &mut App, line: &str) -> Option<Action> {
+    for c in line.chars() {
+        assert_eq!(press(a, Key::Char(c)), None);
+    }
+    press(a, Key::Enter)
+}
+
+#[test]
+fn minimal_login_and_room_commands() {
+    let mut a = App::new(ADDRESS.into());
+    press(&mut a, Key::Char('鱼'));
+    press(&mut a, Key::F(6));
+    assert!(render(&a, 31, 4).contains("> 鱼_"));
+    assert_eq!(command(&mut a, "A"), Some(Action::Login("鱼A".into())));
+    a.apply(Event::Lobby {
+        name: "鱼A".into(),
+        online: 2,
+        rooms: vec![Listing {
+            id: 1001,
+            host: "甲".into(),
+            game: Game::Gomoku,
+            seats: 1,
+            phase: Phase::Waiting,
+        }],
+    });
+    for (key, create) in [
+        ("1", Action::Create),
+        ("2", Action::CreateGomoku),
+        ("3", Action::CreateMahjong(MahjongRule::PushDown)),
+        ("4", Action::CreateMahjong(MahjongRule::BloodFlow)),
+    ] {
+        command(&mut a, key);
+        assert_eq!(command(&mut a, "N"), Some(create));
+        assert_eq!(
+            command(&mut a, "1001"),
+            (key == "2").then_some(Action::Join(1001))
+        );
+        command(&mut a, "back");
+    }
+    command(&mut a, "q");
+    assert!(a.quit);
+}
+
+#[test]
+fn minimal_preserves_drafts_selections_and_disguise() {
+    let mut a = playing();
+    press(&mut a, Key::Char(' '));
+    press(&mut a, Key::Char('/'));
+    press(&mut a, Key::Char('草'));
+    press(&mut a, Key::F(6));
+    assert!(render(&a, 48, 5).contains("/草"));
+    press(&mut a, Key::F(8));
+    assert!(!render(&a, 48, 5).contains("/草"));
+    assert_eq!(command(&mut a, "leave"), None);
+    press(&mut a, Key::F(8));
+    press(&mut a, Key::F(6));
+    assert!(a.mode == Mode::Chat);
+    assert!(a.selected.contains(&Card(0)));
+    press(&mut a, Key::F(6));
+    assert_eq!(
+        command(&mut a, "稿 Ab"),
+        Some(Action::Chat("草稿 Ab".into()))
+    );
+    command(&mut a, "leave");
+    assert!(render(&a, 48, 5).contains("确认"));
+    assert_eq!(command(&mut a, "n"), None);
+    command(&mut a, "leave");
+    assert_eq!(command(&mut a, "y"), Some(Action::Leave));
+}
+
+#[test]
+fn minimal_landlord_uses_distinct_cards_and_explicit_hint_confirmation() {
+    let mut a = playing();
+    press(&mut a, Key::F(6));
+    assert_eq!(command(&mut a, "h"), None);
+    assert!(render(&a, 48, 5).contains("go 打出"));
+    let selected = a.selected.iter().copied().collect();
+    assert_eq!(command(&mut a, "go"), Some(Action::Play(selected)));
+    assert_eq!(command(&mut a, "p"), Some(Action::Pass));
+    for (cmd, ids) in [
+        ("66", vec![12, 13]),
+        ("10JQKA", vec![28, 33, 37, 43, 47]),
+        ("X d", vec![52, 53]),
+        ("Q", vec![37]),
+    ] {
+        assert_eq!(
+            command(&mut a, cmd),
+            Some(Action::Play(ids.into_iter().map(Card).collect()))
+        );
+    }
+    assert_eq!(command(&mut a, "666"), None);
+    assert!(!a.error.is_empty());
+    a.table.as_mut().unwrap().phase = Phase::Bidding;
+    assert_eq!(command(&mut a, "3"), Some(Action::Bid(3)));
+    a.table.as_mut().unwrap().turn = 1;
+    assert_eq!(command(&mut a, "0"), None);
+    a.table.as_mut().unwrap().phase = Phase::Finished;
+    assert_eq!(command(&mut a, "r"), Some(Action::Ready));
+    assert_eq!(command(&mut a, "b"), Some(Action::Fill));
 }
 
 fn render(a: &App, w: u16, h: u16) -> String {
@@ -333,6 +483,16 @@ fn gomoku_keys_and_scrolling_board() {
     b.last = Some((8, 7));
     t.board = Some(b);
     app.apply(validate(Event::Table(t.clone())).unwrap());
+    press(&mut app, Key::F(6));
+    for invalid in ["黑", "P1", "a0", "a16", "h8", "h", "2"] {
+        assert_eq!(command(&mut app, invalid), None);
+        assert!(!app.error.is_empty());
+    }
+    command(&mut app, "s");
+    let text = render(&app, 36, 26);
+    assert!(text.contains("ABCDEFGH") && text.contains(".......XO......"));
+    assert_eq!(command(&mut app, "O15"), Some(Action::Place((14, 14))));
+    press(&mut app, Key::F(6));
     press(&mut app, Key::Home);
     check_theme(&mut app);
     for (w, h) in [(48, 5), (48, 18), (80, 24)] {
@@ -511,7 +671,7 @@ fn resize_keeps_cursor_selection_and_all_cards() {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| {
-                    (c.bg == palette.card || c.bg == palette.selected)
+                    (c.bg == palette.card.bg || c.bg == palette.selected.bg)
                         && c.modifier.contains(ratatui::style::Modifier::BOLD)
                         && !c.symbol().trim().is_empty()
                 })
@@ -531,7 +691,7 @@ fn resize_keeps_cursor_selection_and_all_cards() {
             assert!(
                 cells
                     .iter()
-                    .any(|c| c.bg == palette.selected && c.symbol() == "大")
+                    .any(|c| c.bg == palette.selected.bg && c.symbol() == "大")
             );
             if h >= 7 {
                 assert!(cells.iter().any(|c| c.symbol() == "▲"));
@@ -633,6 +793,14 @@ fn mahjong_layout_and_actions() {
         a.apply(validate(Event::Table(table)).unwrap());
     };
     show(&mut a, &m);
+    press(&mut a, Key::F(6));
+    assert_eq!(command(&mut a, "1 2 2"), None);
+    assert_eq!(command(&mut a, "1 2 7"), None);
+    assert_eq!(
+        command(&mut a, "1 2 3"),
+        Some(Action::Mahjong(Exchange([Tile(0); 3])))
+    );
+    press(&mut a, Key::F(6));
     for _ in 0..3 {
         press(&mut a, Key::Char(' '));
         press(&mut a, Key::Right);
@@ -646,6 +814,9 @@ fn mahjong_layout_and_actions() {
     m.step = MahjongStep::Missing;
     m.choices = vec![Missing(0), Missing(1), Missing(2)];
     show(&mut a, &m);
+    press(&mut a, Key::F(6));
+    assert_eq!(command(&mut a, "3"), Some(Action::Mahjong(Missing(2))));
+    press(&mut a, Key::F(6));
     assert_eq!(
         press(&mut a, Key::Char('3')),
         Some(Action::Mahjong(Missing(2)))
@@ -656,6 +827,14 @@ fn mahjong_layout_and_actions() {
     m.drawn = Some(Tile(20));
     m.choices = vec![Discard(Tile(19)), Discard(Tile(20))];
     show(&mut a, &m);
+    press(&mut a, Key::F(6));
+    assert!(render(&a, 48, 5).contains("14:3条"));
+    assert_eq!(command(&mut a, "1"), None);
+    assert_eq!(
+        command(&mut a, "14"),
+        Some(Action::Mahjong(Discard(Tile(20))))
+    );
+    press(&mut a, Key::F(6));
     check_theme(&mut a);
     for (w, h) in [(48, 5), (58, 11), (80, 22), (120, 36)] {
         let screen = render(&a, w, h);
@@ -681,9 +860,19 @@ fn mahjong_layout_and_actions() {
     show(&mut a, &m);
     for (key, mv) in [('p', Pong), ('g', Kong(Tile(0))), ('0', Skip)] {
         assert_eq!(press(&mut a, Key::Char(key)), Some(Action::Mahjong(mv)));
+        press(&mut a, Key::F(6));
+        assert_eq!(command(&mut a, &key.to_string()), Some(Action::Mahjong(mv)));
+        press(&mut a, Key::F(6));
     }
+    m.choices = vec![Kong(Tile(0)), Kong(Tile(1))];
+    show(&mut a, &m);
+    press(&mut a, Key::F(6));
+    assert_eq!(command(&mut a, "g"), None);
+    assert_eq!(command(&mut a, "g 4"), Some(Action::Mahjong(Kong(Tile(1)))));
     m.choices = vec![Win, Skip];
     show(&mut a, &m);
+    assert_eq!(command(&mut a, "h"), Some(Action::Mahjong(Win)));
+    press(&mut a, Key::F(6));
     assert_eq!(press(&mut a, Key::Char('h')), Some(Action::Mahjong(Win)));
     press(&mut a, Key::Char('?'));
     assert!(render(&a, 48, 5).contains("麻将快捷键"));

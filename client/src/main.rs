@@ -70,7 +70,7 @@ fn run(
                     // Windows reports auto-repeat as another Press until key-up.
                     let ctrl_g = matches!(k.code, KeyCode::Char('g' | 'G'))
                         && k.modifiers == KeyModifiers::CONTROL;
-                    if cfg!(windows) && (matches!(k.code, KeyCode::F(7 | 8)) || ctrl_g) {
+                    if cfg!(windows) && (matches!(k.code, KeyCode::F(2 | 6..=8)) || ctrl_g) {
                         if held == Some(k.code) {
                             continue;
                         }
@@ -98,22 +98,27 @@ fn run(
 }
 
 fn main() -> io::Result<()> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
+    let minimal = args.next_if(|arg| arg == "--minimal").is_some();
     let address = args.next().unwrap_or_else(|| shared::ADDRESS.into());
     if matches!(address.as_str(), "--help" | "-h") {
         println!(
-            "client [服务端地址:端口] [昵称]    默认 {}\nF7 选择伪装场景，F8 或 Ctrl+G 切换日志和游戏",
+            "client [--minimal] [服务端地址:端口] [昵称]    默认 {}\n--minimal 极简摸鱼模式，逐行输入命令，? 查看帮助\n全屏模式下 F2 切换主题（暖炭灰、米白、纯黑白、VS Code），F6 切换极简模式，F7 选择伪装场景，F8 或 Ctrl+G 切换日志和游戏",
             shared::ADDRESS
         );
         return Ok(());
     }
     let mut conn = Connection::open(&address)
         .map_err(|e| io::Error::other(format!("无法连接 {address}，请确认 server 已启动 ({e})")))?;
+    let app = App::new(address);
+    if minimal {
+        return client::minimal::run(conn, app, args.next());
+    }
     if let Some(name) = args.next() {
         conn.send(&shared::Action::Login(name))?;
     }
     let mut terminal = ratatui::try_init()?;
-    let result = run(&mut terminal, conn, App::new(address));
+    let result = run(&mut terminal, conn, app);
     ratatui::restore();
     result
 }

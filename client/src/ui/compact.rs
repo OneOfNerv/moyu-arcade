@@ -12,7 +12,7 @@ impl Palette {
             return;
         }
         let title = if app.name.is_empty() {
-            format!("♠ 摸鱼棋牌   ·   {}", fit(&app.address, 25))
+            format!("♠ 摸鱼棋牌  ·  {}  F6 极简", fit(&app.address, 23))
         } else {
             format!(
                 "{}大厅   ·   {}   ·   {} 在线",
@@ -138,7 +138,7 @@ impl Palette {
         let head = Rect::new(a.x, a.y - 1, a.width, 1);
         let me = &t.seats[t.me];
         let active = t.phase.active();
-        let mut top = vec![tag(&format!("#{}", t.id), INK, CLAY)];
+        let mut top = vec![self.badge(&format!("#{}", t.id))];
         if active {
             top.push(
                 Span::raw(format!(" {} 手牌 {} 张 ", role(t, t.me), t.hand.len())).fg(self.text),
@@ -375,15 +375,9 @@ impl Palette {
             let card = Rect::new(x, a.y, w, a.height);
             x += step + u16::from(spaced && step == 2 && c.label().width() == 2);
             let face = Rect::new(card.x, card.y, w, if a.height == 3 { 2 } else { 1 });
-            let bg = if selected {
-                self.selected
-            } else if cursor {
-                self.cursor
-            } else {
-                self.card
-            };
-            let fg = if c.red() { SUIT_RED } else { INK };
-            paint(f, face, bg);
+            let colors = self.face(cursor, selected);
+            let fg = colors.rank(c.red());
+            paint(f, face, colors.bg);
             let mut spans = vec![Span::raw(c.label()).bold()];
             if face.height == 1 && w >= 3 && c.label().width() + c.suit().width() <= w as usize {
                 spans.push(Span::raw(c.suit()));

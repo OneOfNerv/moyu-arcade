@@ -1,8 +1,6 @@
 use super::*;
 
 const WIDTH: u16 = 4 + 2 * SIZE as u16;
-const WOOD: Color = Color::Rgb(239, 205, 155);
-const GRID: Color = Color::Rgb(108, 75, 43);
 
 impl Palette {
     pub(super) fn gomoku(&self, f: &mut Frame, app: &App, a: Rect, t: &Table, b: &Board) {
@@ -25,7 +23,7 @@ impl Palette {
         paint(f, row(a, 0), self.panel);
         f.render_widget(
             Line::from(vec![
-                tag(&format!("五子棋 #{}", t.id), INK, CLAY),
+                self.badge(&format!("五子棋 #{}", t.id)),
                 Span::raw(if t.me == b.black {
                     "  我执黑棋  "
                 } else {
@@ -158,22 +156,22 @@ impl Palette {
                 };
                 let mut node = Span::raw(symbol);
                 if b.cells[y][x].is_some() {
-                    node = node.fg(INK).bold();
+                    node = node.fg(self.stone).bold();
                 }
                 if winning.contains(&(x, y)) || b.last == Some((x, y)) {
-                    node = node.bg(CLAY);
+                    node = node.fg(self.badge_fg).bg(self.badge_bg);
                 } else if cursor == (x, y) {
-                    node = node.fg(INK).bg(self.cursor).bold();
+                    node = node.fg(self.cursor.ink).bg(self.cursor.bg).bold();
                 }
                 spans.push(node);
             }
             spans.push(Span::raw(" "));
             if cursor.1 == y {
-                let bracket = |s| Span::raw(s).fg(INK).bg(self.cursor).bold();
+                let bracket = |s| Span::raw(s).fg(self.cursor.ink).bg(self.cursor.bg).bold();
                 spans[1 + 2 * cursor.0] = bracket("[");
                 spans[3 + 2 * cursor.0] = bracket("]");
             }
-            f.render_widget(Line::from(spans).fg(GRID).bg(WOOD), line);
+            f.render_widget(Line::from(spans).fg(self.grid).bg(self.board), line);
         }
     }
 }

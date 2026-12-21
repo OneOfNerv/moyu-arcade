@@ -90,7 +90,7 @@ impl Palette {
         let mine = &m.seats[t.me];
         let time = t.seconds.saturating_sub(app.received.elapsed().as_secs());
         let mut header = vec![
-            tag(m.rule.label(), INK, CLAY),
+            self.badge(m.rule.label()),
             Span::raw(format!(" #{}  我{}", t.id, WINDS[t.me])).fg(self.text),
         ];
         if active {
@@ -297,19 +297,13 @@ impl Palette {
                 x += 1;
             }
             let area = Rect::new(x, a.y, w, a.height);
-            let bg = if selected {
-                self.selected
-            } else if cursor {
-                self.cursor
-            } else {
-                self.card
-            };
-            let fg = match tile.suit() {
-                0 => SUIT_RED,
-                1 => Color::Rgb(22, 48, 89),
-                2 => Color::Rgb(10, 64, 44),
-                _ => INK,
-            };
+            let colors = self.face(cursor, selected);
+            let bg = colors.bg;
+            let fg = colors
+                .suits
+                .get(tile.suit() as usize)
+                .copied()
+                .unwrap_or(colors.ink);
             let label = tile.label();
             let style = Style::new().fg(fg).bg(bg).bold();
             if a.height == 1 {

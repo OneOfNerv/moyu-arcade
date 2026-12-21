@@ -4,11 +4,11 @@ mod mahjong;
 use super::*;
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Clear},
+    widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::theme::{CLAY, INK, Palette, SUIT_RED};
+use crate::theme::Palette;
 
 fn row(a: Rect, y: u16) -> Rect {
     Rect::new(a.x, a.y + y, a.width, 1)
@@ -24,6 +24,49 @@ fn paint(f: &mut Frame, a: Rect, bg: Color) {
 pub fn draw(f: &mut Frame, app: &App) {
     if let Some(start) = app.disguised_since {
         app.scene.draw(f, start);
+    } else if let Some(console) = &app.minimal
+        && !app.choosing_scene
+    {
+        let area = f.area();
+        if area.is_empty() {
+            return;
+        }
+        let palette = app.theme.palette();
+        paint(f, area, palette.canvas);
+        let height = area.height - 1;
+        let text = Paragraph::new(app.console_text())
+            .fg(palette.text)
+            .wrap(Wrap { trim: false });
+        let bottom = text.line_count(area.width).saturating_sub(height as usize) as u16;
+        let offset = bottom.saturating_sub(console.scroll);
+        f.render_widget(text.scroll((offset, 0)), Rect { height, ..area });
+        let mut input = app.input.as_str();
+        let width = area.width.saturating_sub(3) as usize;
+        while input.width() > width {
+            input = &input[input.chars().next().unwrap().len_utf8()..];
+        }
+        let prompt = if offset < bottom {
+            "v"
+        } else if bottom > 0 {
+            "^"
+        } else {
+            ">"
+        };
+        f.render_widget(
+            Line::from(format!("{prompt} {input}_")).fg(palette.accent),
+            row(area, height),
+        );
+        let tip = if bottom > 0 {
+            "? 帮助  ↑↓ 滚动  F6 返回"
+        } else {
+            "? 帮助  F6 返回"
+        };
+        if input.width() + tip.width() + 5 <= area.width as usize {
+            f.render_widget(
+                Line::from(tip).fg(palette.muted).right_aligned(),
+                row(area, height),
+            );
+        }
     } else {
         app.theme.palette().render(f, app);
     }
@@ -61,6 +104,10 @@ fn fit(s: &str, max: usize) -> String {
     v
 }
 impl Palette {
+    fn badge(&self, label: &str) -> Span<'static> {
+        tag(label, self.badge_fg, self.badge_bg)
+    }
+
     fn shortcuts(&self, f: &mut Frame, a: Rect, keys: &str) {
         let mut spans = vec![];
         let tight = keys.width() + keys.split('|').count() * 3 + 1 > a.width as usize;
@@ -69,7 +116,7 @@ impl Palette {
                 continue;
             };
             let (fg, bg) = if matches!(key, "Enter" | "N" | "G") {
-                (INK, CLAY)
+                (self.badge_fg, self.badge_bg)
             } else {
                 (self.text, self.key)
             };
@@ -175,7 +222,7 @@ impl Palette {
         } else {
             "♠ 摸鱼棋牌"
         };
-        let mut head = vec![tag(title, INK, CLAY)];
+        let mut head = vec![self.badge(title)];
         let right = if let Some(t) = &app.table {
             head.push(Span::raw(format!("  #{}  /  {}", t.id, t.phase.label())).fg(self.text));
             format!("底分 {}   × {}   ", t.bid, t.multiplier)
@@ -203,7 +250,14 @@ impl Palette {
         let footer = row(a, a.height - 1);
         if app.name.is_empty() {
             self.login(f, app, body);
-            self.shortcuts(f, footer, "Enter 进入大厅|F2 配色|F7 场景|F8 伪装|Esc 退出");
+            self.shortcuts(
+                f,
+                footer,
+                &format!(
+                    "Enter 进入大厅|F2 {}|F6 极简|F7 场景|F8 伪装|Esc 退出",
+                    self.name
+                ),
+            );
         } else if let Some(t) = app.table.as_deref() {
             self.table(f, app, t, body);
         } else {
@@ -265,7 +319,7 @@ impl Palette {
                     "L 定位上一手    Home 回到天元",
                     "小窗口随光标滚动，放大到 18 行可看全盘",
                     "/ 聊天    Q 离开    F2 切换配色",
-                    "F7 选择日志    F8 或 Ctrl+G 切换伪装",
+                    "F6 极简    F7 场景    F8 或 Ctrl+G 伪装",
                     "按其他键返回",
                 ]
             } else if app.table.as_ref().is_some_and(|t| t.mahjong.is_some()) {
@@ -281,7 +335,7 @@ impl Palette {
                     "定缺  1 万   2 筒   3 条    H 胡    P 碰    0 过",
                     "G 杠，多种可杠时先移到对应牌",
                     "B 机器人    / 聊天    Q 离开    F2 配色",
-                    "F7 选择日志    F8 或 Ctrl+G 切换伪装",
+                    "F6 极简    F7 场景    F8 或 Ctrl+G 伪装",
                     "按其他键返回",
                 ]
             } else if app.table.is_none() {
@@ -292,7 +346,7 @@ impl Palette {
                     "↑ ↓ 选择房间，按 Enter 加入",
                     "房主按 B 补齐机器人，所有玩家按 Enter 准备",
                     "进入房间后按 ? 查看对应玩法",
-                    "F7 选择日志    F8 或 Ctrl+G 切换伪装",
+                    "F6 极简    F7 场景    F8 或 Ctrl+G 伪装",
                     "F2 切换配色    Q 退出    其他键返回",
                 ]
             } else {
@@ -308,8 +362,8 @@ impl Palette {
                     "",
                     "← → 移动   空格 选牌   ↑ 选中   ↓ 取消   C 清空",
                     "H 循环提示   Enter 出牌   P 过牌   / 聊天   Q 离开",
-                    "F7 选择日志    F8 或 Ctrl+G 切换伪装",
-                    "F2 切换深浅配色    其他键返回",
+                    "F6 极简    F7 场景    F8 或 Ctrl+G 伪装",
+                    "F2 切换主题    其他键返回",
                 ]
             };
             let outer = center(a, 60, lines.len() as u16 + 4);
@@ -410,7 +464,7 @@ impl Palette {
             let mut spans = vec![
                 Span::raw(if selected { " ▸ " } else { "   " }).fg(self.accent),
                 if selected {
-                    tag(&(i + 1).to_string(), INK, CLAY)
+                    self.badge(&(i + 1).to_string())
                 } else {
                     tag(&(i + 1).to_string(), self.text, self.key)
                 },
@@ -431,7 +485,10 @@ impl Palette {
                 f,
                 area,
                 area.height - 2,
-                format!("{}  ·  {} 人在线", app.name, app.online),
+                format!(
+                    "{}  ·  {} 人在线  ·  F2 主题 {}",
+                    app.name, app.online, self.name
+                ),
                 self.muted,
             );
         }
@@ -439,9 +496,9 @@ impl Palette {
             f,
             row(a, a.height - 1),
             if a.width < 52 {
-                "↑↓ 选择|Enter 进入|F7 场景|F8 伪装|Q 退出"
+                "1-4 进入|F6 极简|F7 场景|F8 伪装|Q 退出"
             } else {
-                "↑↓ 选择|Enter 进入|1-4 直达|F7 场景|F8 伪装|Q 退出"
+                "↑↓ 选择|Enter 进入|F6 极简|F7 场景|F8 伪装|Q 退出"
             },
         );
     }
@@ -622,7 +679,7 @@ impl Palette {
             };
             info.push(Span::raw("    "));
             if t.turn == t.me {
-                info.push(tag(&turn, INK, CLAY));
+                info.push(self.badge(&turn));
             } else {
                 info.push(Span::raw(turn).fg(self.muted));
             }
@@ -833,19 +890,13 @@ impl Palette {
             let y = a.y + u16::from(app.is_some() && !selected);
             let h = if app.is_some() { 3 } else { a.height };
             let card = Rect::new(x + step * i as u16, y, w, h);
-            let bg = if selected {
-                self.selected
-            } else if cursor {
-                self.cursor
-            } else {
-                self.card
-            };
-            let fg = if c.red() { SUIT_RED } else { INK };
-            paint(f, card, bg);
+            let face = self.face(cursor, selected);
+            let fg = face.rank(c.red());
+            paint(f, card, face.bg);
             f.render_widget(Line::from(c.label()).fg(fg).bold().centered(), row(card, 0));
             mid(f, card, 1, c.suit(), fg);
             if selected {
-                mid(f, card, h - 1, "✓", INK);
+                mid(f, card, h - 1, "✓", face.ink);
             } else if w >= 4 {
                 f.render_widget(
                     Line::from(format!("{} ", c.label())).right_aligned().fg(fg),

@@ -33,6 +33,12 @@ impl Peer {
             self.net.send(&action).unwrap();
         }
     }
+    fn command(&mut self, line: &str) {
+        for c in line.chars() {
+            self.press(KeyCode::Char(c));
+        }
+        self.press(KeyCode::Enter);
+    }
     fn wait(&mut self, check: impl Fn(&Event) -> bool) {
         loop {
             let event = self
@@ -180,6 +186,42 @@ fn reject_full_table_and_duplicate_name_then_chat() {
     host.press(KeyCode::Enter);
     host.recv_table();
     assert_eq!(host.table().phase, Phase::Bidding);
+}
+
+#[test]
+fn minimal_guest_joins_and_plays_with_full_screen_host() {
+    let addr = listen();
+    let mut host = Peer::login(&addr, "甲");
+    host.press(KeyCode::Char('2'));
+    host.press(KeyCode::Char('n'));
+    host.recv_table();
+    let mut guest = Peer::login(&addr, "乙");
+    guest.press(KeyCode::F(6));
+    guest.command("2");
+    guest.command(&host.table().id.to_string());
+    for p in [&mut host, &mut guest] {
+        p.recv_table();
+    }
+    guest.command("r");
+    host.recv_table();
+    guest.recv_table();
+    host.press(KeyCode::Enter);
+    host.recv_table();
+    guest.recv_table();
+    host.press(KeyCode::Enter);
+    host.recv_table();
+    guest.recv_table();
+    guest.command("i8");
+    host.recv_table();
+    guest.recv_table();
+    assert_eq!(host.table().board, guest.table().board);
+    assert_eq!(host.table().board.as_ref().unwrap().last, Some((8, 7)));
+    guest.command("leave");
+    guest.command("y");
+    host.recv_table();
+    guest.wait(|event| matches!(event, Event::Lobby { .. }));
+    assert_eq!(host.table().phase, Phase::Waiting);
+    assert!(guest.app.table.is_none());
 }
 
 #[test]
