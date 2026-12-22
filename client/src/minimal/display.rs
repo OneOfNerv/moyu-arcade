@@ -10,6 +10,7 @@ impl App {
                 lines.push("b 机器人  r 准备/取消  /内容 聊天  log 记录  leave 离开".into());
                 lines.push(match self.game {
                     Some(Game::Gomoku) => "坐标落子，如 h8。s 查看棋盘，X 黑 O 白",
+                    Some(Game::Pool) => "中八台球请按 F6 返回球桌操作",
                     Some(Game::Mahjong(_)) => "序号打牌，换牌如 1 2 3。定缺 1万 2筒 3条\np 碰  g 杠（多种时用 g 序号）  h 胡  0 过",
                     _ => "0-3 叫分。按点数出牌，如 33、10JQKA、xd（小王大王）\nh 循环提示  go 出已选牌  p 过牌",
                 }.into());
@@ -86,7 +87,9 @@ fn table(lines: &mut Vec<String>, t: &Table, app: &App, details: bool) {
         }
     }
     if t.phase != Phase::Waiting {
-        if let Some(b) = &t.board {
+        if let Some(p) = &t.pool {
+            lines.push(format!("中八台球 · {} · F6 返回球桌", p.group(t.me)));
+        } else if let Some(b) = &t.board {
             if details {
                 lines.push("   ABCDEFGHIJKLMNO".into());
                 for (y, row) in b.cells.iter().enumerate() {
@@ -139,7 +142,17 @@ fn table(lines: &mut Vec<String>, t: &Table, app: &App, details: bool) {
         return;
     }
     let seconds = t.seconds.saturating_sub(app.received.elapsed().as_secs());
-    let action = if let Some(m) = &t.mahjong {
+    let action = if let Some(p) = &t.pool {
+        if p.moving() {
+            lines.push("球滚动中".into());
+            return;
+        }
+        if t.turn == t.me {
+            "F6 返回球桌".into()
+        } else {
+            String::new()
+        }
+    } else if let Some(m) = &t.mahjong {
         mahjong_prompt(m)
     } else if t.me != t.turn {
         String::new()

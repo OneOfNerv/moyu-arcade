@@ -86,6 +86,51 @@ fn ready(group: &mut [Peer]) {
 }
 
 #[test]
+fn pool_two_players_share_shots_fouls_and_disconnect() {
+    let addr = listen();
+    let mut a = Peer::login(&addr, "甲");
+    a.press(KeyCode::Char('5'));
+    a.press(KeyCode::Char('n'));
+    a.recv_table();
+    let mut b = Peer::login(&addr, "乙");
+    b.press(KeyCode::Char('5'));
+    b.press(KeyCode::Enter);
+    for p in [&mut a, &mut b] {
+        p.recv_table();
+    }
+    a.press(KeyCode::Enter);
+    for p in [&mut a, &mut b] {
+        p.recv_table();
+    }
+    b.press(KeyCode::Enter);
+    for p in [&mut a, &mut b] {
+        p.recv_table();
+        assert_eq!(p.table().phase, Phase::Playing);
+    }
+    a.net.send(&pool::V(1., 0.).shot(5)).unwrap();
+    for p in [&mut a, &mut b] {
+        p.recv_table();
+        assert!(p.table().pool.as_ref().unwrap().moving());
+        p.wait(|e| matches!(e, Event::Table(t) if t.turn==1));
+        assert!(p.table().pool.as_ref().unwrap().balls[0].is_none());
+    }
+    b.net.send(&Action::PutCue(250, 250)).unwrap();
+    for p in [&mut a, &mut b] {
+        p.recv_table();
+    }
+    b.press(KeyCode::Char(' '));
+    for p in [&mut a, &mut b] {
+        p.wait(|e| matches!(e,Event::Table(t) if t.pool.as_ref().unwrap().shots==2));
+    }
+    assert_eq!(a.table().pool, b.table().pool);
+    assert_eq!(a.table().turn, b.table().turn);
+    drop(b);
+    a.recv_table();
+    assert_eq!(a.table().phase, Phase::Waiting);
+    assert_eq!(a.table().pool, Some(pool::Pool::default()));
+}
+
+#[test]
 fn three_clients_play_rematch_disconnect_and_cleanup() {
     let addr = listen();
     let mut a = Peer::login(&addr, "甲");

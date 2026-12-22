@@ -292,6 +292,7 @@ fn playing() -> App {
         })
         .collect();
     a.apply(Event::Table(Box::new(Table {
+        pool: None,
         board: None,
         mahjong: None,
         id: 1001,
@@ -315,6 +316,84 @@ fn playing() -> App {
         log: vec!["阿九  对子  5 5".into()],
     })));
     a
+}
+
+#[test]
+fn auto_disguise_is_opt_in_and_only_manual_keys_restore() {
+    let mut a = playing();
+    a.focus_lost();
+    assert!(!a.disguised());
+    press(&mut a, Key::F(7));
+    assert!(render(&a, 48, 5).contains("失焦自动伪装 [关]"));
+    press(&mut a, Key::Char('a'));
+    a.key(KeyEvent::new_with_kind(
+        Key::Char('a'),
+        KeyModifiers::NONE,
+        KeyEventKind::Repeat,
+    ));
+    for h in [5, 6, 7, 11] {
+        assert!(render(&a, 48, h).contains("失焦自动伪装 [开]"));
+    }
+    press(&mut a, Key::Char('2'));
+    press(&mut a, Key::F(6));
+    press(&mut a, Key::Char('草'));
+    a.focus_lost();
+    assert!(render(&a, 80, 22).contains("Uvicorn"));
+    let start = a.disguised_since.unwrap();
+    a.focus_lost();
+    assert_eq!(a.disguised_since, Some(start));
+    for key in [Key::Esc, Key::F(7), Key::Char('a'), Key::Enter] {
+        assert_eq!(press(&mut a, key), None);
+        assert!(a.disguised() && a.auto_disguise);
+    }
+    press(&mut a, Key::F(8));
+    assert!(render(&a, 48, 5).contains("草_"));
+    a.focus_lost();
+    assert!(a.disguised());
+    a.key(KeyEvent::new(Key::Char('g'), KeyModifiers::CONTROL));
+    press(&mut a, Key::F(7));
+    press(&mut a, Key::Char('A'));
+    press(&mut a, Key::Esc);
+    a.focus_lost();
+    assert!(!a.disguised() && !a.auto_disguise);
+}
+
+#[test]
+fn disguised_turn_dot_tracks_snapshots_without_revealing_the_game() {
+    let mut a = playing();
+    press(&mut a, Key::F(8));
+    let mut terminal = Terminal::new(TestBackend::new(48, 5)).unwrap();
+    let mut t = a.table.clone().unwrap();
+    for (phase, turn, show) in [
+        (Phase::Waiting, 0, false),
+        (Phase::Bidding, 0, true),
+        (Phase::Playing, 1, false),
+        (Phase::Playing, 0, true),
+        (Phase::Finished, 0, false),
+    ] {
+        t.phase = phase;
+        t.turn = turn;
+        a.apply(Event::Table(t.clone()));
+        terminal.draw(|f| ui::draw(f, &a)).unwrap();
+        let dot = &terminal.backend().buffer()[(47, 4)];
+        assert_eq!(dot.symbol(), if show { "●" } else { " " });
+        if show {
+            assert_eq!(dot.fg, Color::Green);
+        }
+    }
+    t.phase = Phase::Playing;
+    t.board = Some(Board::default());
+    t.seats.truncate(2);
+    t.hand.clear();
+    t.last = None;
+    a.apply(validate(Event::Table(t)).unwrap());
+    assert!(render(&a, 25, 3).ends_with('●'));
+    a.apply(Event::Lobby {
+        name: "夏".into(),
+        rooms: vec![],
+        online: 1,
+    });
+    assert!(!render(&a, 25, 3).contains('●'));
 }
 
 #[test]
@@ -345,6 +424,7 @@ fn disguise_covers_every_scene_and_keeps_the_latest_game_state() {
         assert_eq!(press(&mut a, Key::F(8)), None);
         let first = render(&a, 140, 25);
         assert!(first.contains(marker), "{first}");
+        assert!(first.ends_with('●'));
         for key in [
             Key::F(7),
             Key::F(2),
@@ -716,6 +796,117 @@ fn preview_short_tables() {
 }
 
 #[test]
+fn delayed_pool_snapshot_does_not_rewind_the_shot() {
+    let mut app = playing();
+    let mut t = app.table.clone().unwrap();
+    let mut p = pool::Pool::default();
+    p.strike(pool::V(1., 0.), 60);
+    t.pool = Some(p.clone());
+    app.apply(Event::Table(t.clone()));
+    let start = app.received;
+    app.advance_pool(start + Duration::from_millis(100));
+    app.apply(Event::Table(t.clone()));
+    app.advance_pool(start + Duration::from_millis(150));
+    p.advance(36, &mut pool::Report::default());
+    assert_eq!(app.roll.as_ref().unwrap().view, p);
+    t.pool = Some(pool::Pool::default());
+    app.apply(Event::Table(t));
+    assert!(app.roll.is_none());
+}
+
+#[test]
+fn pool_mouse_lobby_charge_cancel_place_and_shoot() {
+    use crossterm::event::{MouseButton::*, MouseEvent, MouseEventKind::*};
+    use ratatui::layout::Rect;
+    let mouse = |a: &mut App, kind, x, y| {
+        a.mouse(
+            MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            },
+            Rect::new(0, 0, 80, 24),
+        )
+    };
+    let mut a = App::new(ADDRESS.into());
+    a.apply(Event::Lobby {
+        name: "小夏".into(),
+        rooms: vec![],
+        online: 1,
+    });
+    let menu = render(&a, 80, 24);
+    let y = menu.lines().position(|l| l.contains("中八台球")).unwrap() as u16;
+    mouse(&mut a, Down(Left), 35, y);
+    assert_eq!(a.game, Some(Game::Pool));
+    assert_eq!(mouse(&mut a, Down(Left), 10, 23), Some(Action::CreatePool));
+    let mut t = playing().table.unwrap();
+    t.pool = Some(pool::Pool::default());
+    t.hand.clear();
+    t.kitty.clear();
+    t.seats.truncate(2);
+    t.landlord = None;
+    t.last = None;
+    t.log = vec!["小夏 开球 · 开球不分组".into()];
+    t.phase = Phase::Waiting;
+    t.seats.truncate(1);
+    a.apply(validate(Event::Table(t.clone())).unwrap());
+    assert_eq!(mouse(&mut a, Down(Left), 33, 23), Some(Action::Fill));
+    assert_eq!(mouse(&mut a, Down(Left), 10, 23), Some(Action::Ready));
+    t.phase = Phase::Playing;
+    t.seats.push(Seat {
+        name: "东东".into(),
+        ..t.seats[0].clone()
+    });
+    a.apply(validate(Event::Table(t.clone())).unwrap());
+    for (w, h) in [(48, 5), (64, 20), (80, 24), (120, 39), (170, 55)] {
+        let text = render(&a, w, h);
+        assert!(text.contains("中八台球"));
+        if w >= 64 {
+            assert!(text.contains("力度"));
+            for glyph in "●①②③④⑤⑥⑦❽⑨⑩⑪⑫⑬⑭⑮".chars() {
+                assert!(text.contains(glyph), "{w}×{h} {glyph}\n{text}");
+            }
+        }
+    }
+    mouse(&mut a, Down(Left), 56, 11);
+    assert!(a.animating());
+    mouse(&mut a, Down(Right), 56, 11);
+    assert_eq!(mouse(&mut a, Up(Left), 56, 11), None);
+    mouse(&mut a, Down(Left), 56, 11);
+    assert!(
+        matches!(mouse(&mut a, Up(Left), 56, 14), Some(Action::Shoot{dx,dy,..}) if dx>0 && dy>0)
+    );
+    a.auto_disguise = true;
+    mouse(&mut a, Down(Left), 56, 11);
+    a.focus_lost();
+    assert!(!a.wants_mouse() && a.needs_action());
+    assert_eq!(mouse(&mut a, Down(Left), 56, 11), None);
+    press(&mut a, Key::F(8));
+    assert_eq!(mouse(&mut a, Up(Left), 56, 11), None);
+    mouse(&mut a, ScrollUp, 56, 11);
+    mouse(&mut a, Down(Left), 56, 11);
+    assert_eq!(
+        mouse(&mut a, Up(Left), 56, 11),
+        Some(pool::V(1., 0.).shot(60))
+    );
+    t.pool.as_mut().unwrap().strike(pool::V(1., 0.), 60);
+    a.apply(validate(Event::Table(t.clone())).unwrap());
+    assert!(a.animating() && !a.needs_action());
+    mouse(&mut a, Down(Left), 56, 11);
+    assert_eq!(mouse(&mut a, Up(Left), 56, 11), None);
+    t.pool.as_mut().unwrap().balls[0] = None;
+    a.apply(validate(Event::Table(t.clone())).unwrap());
+    assert!(matches!(
+        mouse(&mut a, Down(Left), 32, 10),
+        Some(Action::PutCue(..))
+    ));
+    t.turn = 1;
+    a.apply(validate(Event::Table(t)).unwrap());
+    assert_eq!(mouse(&mut a, Down(Left), 32, 10), None);
+}
+
+#[test]
 fn game_selection_filters_rooms_and_returns_to_menu() {
     let mut a = App::new(ADDRESS.into());
     a.apply(Event::Lobby {
@@ -759,11 +950,8 @@ fn game_selection_filters_rooms_and_returns_to_menu() {
     }
 }
 
-#[test]
-fn mahjong_layout_and_actions() {
-    use MahjongMove::*;
-    let mut a = playing();
-    let mut t = a.table.take().unwrap();
+fn mahjong_table() -> (Box<Table>, MahjongView) {
+    let mut t = playing().table.unwrap();
     t.hand.clear();
     t.landlord = None;
     t.last = None;
@@ -773,7 +961,7 @@ fn mahjong_layout_and_actions() {
         ..t.seats[0].clone()
     });
     t.log = vec!["东家 打出 1万".into()];
-    let mut m = MahjongView {
+    let m = MahjongView {
         rule: MahjongRule::BloodFlow,
         step: MahjongStep::Exchange,
         dealer: 0,
@@ -787,6 +975,38 @@ fn mahjong_layout_and_actions() {
         can_exchange: true,
         choices: vec![],
     };
+    (t, m)
+}
+
+#[test]
+fn mahjong_turn_dot_tracks_available_actions_even_during_simultaneous_choices() {
+    use MahjongMove::*;
+    let mut a = playing();
+    let (mut t, mut pending) = mahjong_table();
+    press(&mut a, Key::F(8));
+    for (step, turn, exchange, choices, show_dot) in [
+        (MahjongStep::Exchange, 1, true, vec![], true),
+        (MahjongStep::Exchange, 0, false, vec![], false),
+        (MahjongStep::Missing, 1, false, vec![Missing(1)], true),
+        (MahjongStep::Missing, 0, false, vec![], false),
+        (MahjongStep::Claim, 0, false, vec![Pong, Skip], true),
+        (MahjongStep::Discard, 0, false, vec![Discard(Tile(0))], true),
+    ] {
+        pending.step = step;
+        pending.can_exchange = exchange;
+        pending.choices = choices;
+        t.turn = turn;
+        t.mahjong = Some(pending.clone());
+        a.apply(validate(Event::Table(t.clone())).unwrap());
+        assert_eq!(render(&a, 48, 5).ends_with('●'), show_dot);
+    }
+}
+
+#[test]
+fn mahjong_layout_and_actions() {
+    use MahjongMove::*;
+    let mut a = playing();
+    let (mut t, mut m) = mahjong_table();
     let show = |a: &mut App, m: &MahjongView| {
         let mut table = t.clone();
         table.mahjong = Some(m.clone());

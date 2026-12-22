@@ -1,5 +1,6 @@
 mod gomoku;
 mod mahjong;
+pub mod pool;
 mod rules;
 pub use gomoku::*;
 pub use mahjong::*;
@@ -15,6 +16,9 @@ pub enum Action {
     Login(String),
     Create,
     CreateGomoku,
+    CreatePool,
+    PutCue(u16, u16),
+    Shoot { dx: i16, dy: i16, power: u8 },
     CreateMahjong(MahjongRule),
     Mahjong(MahjongMove),
     Place(Point),
@@ -52,6 +56,7 @@ pub struct Listing {
 pub enum Game {
     Landlord,
     Gomoku,
+    Pool,
     Mahjong(MahjongRule),
 }
 
@@ -59,7 +64,7 @@ impl Game {
     pub fn capacity(self) -> usize {
         match self {
             Self::Landlord => 3,
-            Self::Gomoku => 2,
+            Self::Gomoku | Self::Pool => 2,
             Self::Mahjong(_) => 4,
         }
     }
@@ -67,6 +72,7 @@ impl Game {
         match self {
             Self::Landlord => "斗地主",
             Self::Gomoku => "五子棋",
+            Self::Pool => "中八台球",
             Self::Mahjong(rule) => rule.label(),
         }
     }
@@ -109,6 +115,8 @@ pub struct Seat {
 pub struct Table {
     pub id: Id,
     pub board: Option<Board>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<pool::Pool>,
     #[serde(default)]
     pub mahjong: Option<MahjongView>,
     pub me: usize,

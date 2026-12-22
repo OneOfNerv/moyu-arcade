@@ -218,6 +218,8 @@ impl App {
                 "b" => Action::Fill,
                 _ => return Err("r 准备，房主可用 b 管理机器人"),
             }
+        } else if t.pool.is_some() {
+            return Err("中八台球请按 F6 返回球桌操作");
         } else if let Some(m) = &t.mahjong {
             Action::Mahjong(mahjong_move(m, cmd)?)
         } else if t.turn != t.me {

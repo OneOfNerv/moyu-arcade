@@ -159,11 +159,15 @@ impl Server {
             }
         } else {
             let rid = match action {
-                Action::Create | Action::CreateGomoku | Action::CreateMahjong(_) => {
+                Action::Create
+                | Action::CreateGomoku
+                | Action::CreatePool
+                | Action::CreateMahjong(_) => {
                     self.next_room += 1;
                     let rid = self.next_room;
                     let game = match action {
                         Action::CreateGomoku => Game::Gomoku,
+                        Action::CreatePool => Game::Pool,
                         Action::CreateMahjong(rule) => Game::Mahjong(rule),
                         _ => Game::Landlord,
                     };

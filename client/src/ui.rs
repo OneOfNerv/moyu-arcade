@@ -1,3 +1,4 @@
+pub(crate) mod billiards;
 mod compact;
 mod gomoku;
 mod mahjong;
@@ -18,12 +19,24 @@ fn center(a: Rect, w: u16, h: u16) -> Rect {
     let h = h.min(a.height);
     Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h)
 }
+fn menu_area(a: Rect) -> (Rect, u16, u16) {
+    if a.height >= 16 && a.width >= 60 {
+        let body = Rect {
+            height: a.height - 1,
+            ..a
+        };
+        let area = center(body, 68, 19).inner(Margin::new(1, 1));
+        (area, (area.height - 10) / 2, 2)
+    } else {
+        (a, a.height.saturating_sub(6) / 2, 1)
+    }
+}
 fn paint(f: &mut Frame, a: Rect, bg: Color) {
     f.render_widget(Block::new().bg(bg), a);
 }
 pub fn draw(f: &mut Frame, app: &App) {
     if let Some(start) = app.disguised_since {
-        app.scene.draw(f, start);
+        app.scene.draw(f, start, app.needs_action());
     } else if let Some(console) = &app.minimal
         && !app.choosing_scene
     {
@@ -146,12 +159,27 @@ impl Palette {
         }
         let a = center(screen, 120, 40);
         if app.choosing_scene {
-            self.scene_picker(f, a, app.scene);
+            self.scene_picker(f, a, app);
             return;
         }
         let compact = screen.width < 64 || screen.height < 22;
         let status = row(a, a.height - 2);
         let footer = row(a, a.height - 1);
+        if let Some(t) = app.table.as_deref()
+            && let Some(p) = &t.pool
+        {
+            self.pool_table(f, app, a, t, p);
+            self.overlays(f, app, a, status, footer);
+            if app.mode == Mode::Confirm {
+                self.pool_buttons(f, a, &["确认离开", "继续对局"]);
+            }
+            return;
+        }
+        if app.table.is_none() && app.game == Some(Game::Pool) {
+            self.pool_lobby(f, app, a);
+            self.overlays(f, app, a, status, footer);
+            return;
+        }
         if let Some(t) = app.table.as_deref()
             && let Some(board) = &t.board
         {
@@ -178,19 +206,19 @@ impl Palette {
         self.overlays(f, app, a, status, footer);
     }
 
-    fn scene_picker(&self, f: &mut Frame, a: Rect, current: Scene) {
-        let p = if a.height >= 9 {
-            self.panel(f, center(a, 48, 9), self.edge)
+    fn scene_picker(&self, f: &mut Frame, a: Rect, app: &App) {
+        let p = if a.height >= 11 {
+            self.panel(f, center(a, 48, 11), self.edge)
         } else {
-            center(a, 46, 5)
+            center(a, 46, 7)
         };
-        let start = if p.height == 5 { 0 } else { 2 };
+        let start = if p.height < 9 { 0 } else { 2 };
         if start > 0 {
             mid(f, p, 0, "选择伪装日志   ·   F8 或 Ctrl+G 切换", self.accent);
         }
         for (i, scene) in Scene::ALL.into_iter().enumerate() {
             let line = row(p, start + i as u16);
-            let active = scene == current;
+            let active = scene == app.scene;
             if active {
                 paint(f, line, self.highlight);
             }
@@ -207,11 +235,27 @@ impl Palette {
                 if active { self.accent } else { self.text },
             );
         }
+        let state = if app.auto_disguise { "开" } else { "关" };
+        let toggle = format!("A 失焦自动伪装 [{state}]");
+        if p.height == 5 {
+            mid(
+                f,
+                p,
+                4,
+                format!("{toggle}   Esc 关闭   F8 伪装"),
+                self.accent,
+            );
+            return;
+        }
+        mid(f, p, start + 4, toggle, self.accent);
+        if p.height >= 7 {
+            mid(f, p, start + 5, "日志右下角绿点表示轮到你操作", self.muted);
+        }
         mid(
             f,
             p,
             p.height - 1,
-            "1–4 保存    Esc 取消    F8 伪装",
+            "1–4 保存    Esc 关闭    F8 伪装",
             self.muted,
         );
     }
@@ -307,6 +351,8 @@ impl Palette {
                     "本局将中止，所有玩家不计分。",
                     "Enter 确认离开    其他键取消",
                 ]
+            } else if app.table.as_ref().is_some_and(|t| t.pool.is_some()) {
+                billiards::HELP
             } else if app.table.as_ref().is_some_and(|t| t.board.is_some()) {
                 &[
                     "五子棋  ·  玩法与快捷键",
@@ -342,7 +388,7 @@ impl Palette {
                 &[
                     "游戏大厅  ·  快捷键",
                     "",
-                    "1–4 选择游戏    Esc 返回选游戏    N 创建房间",
+                    "1–5 选择游戏    Esc 返回选游戏    N 创建房间",
                     "↑ ↓ 选择房间，按 Enter 加入",
                     "房主按 B 补齐机器人，所有玩家按 Enter 准备",
                     "进入房间后按 ? 查看对应玩法",
@@ -398,7 +444,7 @@ impl Palette {
             f,
             box_,
             1,
-            "斗地主    ·    五子棋    ·    麻将",
+            "斗地主  ·  五子棋  ·  麻将  ·  中八台球",
             self.accent,
         );
         let aces = [Card(44), Card(45), Card(46), Card(47)];
@@ -418,28 +464,36 @@ impl Palette {
     }
 
     fn menu(&self, f: &mut Frame, app: &App, a: Rect) {
-        let labels = ["斗地主", "五子棋", "麻将 · 推倒胡", "麻将 · 四川血流到底"];
+        let labels = [
+            "斗地主",
+            "五子棋",
+            "麻将 · 推倒胡",
+            "麻将 · 四川血流到底",
+            "中八台球",
+        ];
         let hints = [
             "三人  ·  叫分抢地主",
             "双人  ·  连五获胜",
             "四人  ·  无癞子，先胡即胜",
             "四人  ·  无癞子，胡后继续",
+            "双人  ·  鼠标瞄准击球",
         ];
-        let spacious = a.height >= 14 && a.width >= 60;
-        let area = if spacious {
-            let body = Rect {
-                height: a.height - 1,
-                ..a
-            };
-            self.panel(f, center(body, 68, 17), self.edge)
-        } else {
-            a
-        };
-        let start = if spacious {
-            (area.height - 7) / 2
-        } else {
-            (area.height - 5) / 2
-        };
+        let (area, start, step) = menu_area(a);
+        let spacious = step == 2;
+        if spacious {
+            self.panel(
+                f,
+                center(
+                    Rect {
+                        height: a.height - 1,
+                        ..a
+                    },
+                    68,
+                    19,
+                ),
+                self.edge,
+            );
+        }
         if start > 0 {
             mid(
                 f,
@@ -451,11 +505,7 @@ impl Palette {
         }
         for (i, game) in GAMES.iter().enumerate() {
             let selected = i == app.menu_index;
-            let r = center(
-                row(area, start + i as u16 * if spacious { 2 } else { 1 }),
-                60,
-                1,
-            );
+            let r = center(row(area, start + i as u16 * step), 60, 1);
             if selected {
                 paint(f, r, self.highlight);
             }
@@ -492,11 +542,14 @@ impl Palette {
                 self.muted,
             );
         }
+        if a.height == 5 {
+            return;
+        }
         self.shortcuts(
             f,
             row(a, a.height - 1),
             if a.width < 52 {
-                "1-4 进入|F6 极简|F7 场景|F8 伪装|Q 退出"
+                "1-5 进入|F6 极简|F7 场景|F8 伪装|Q 退出"
             } else {
                 "↑↓ 选择|Enter 进入|F6 极简|F7 场景|F8 伪装|Q 退出"
             },

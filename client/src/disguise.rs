@@ -36,7 +36,7 @@ impl Scene {
 
     // Derive only the visible tail from elapsed time. Redraws, resizing and
     // incoming game events must not advance the log or grow a history buffer.
-    pub(crate) fn draw(self, f: &mut Frame, since: SystemTime) {
+    pub(crate) fn draw(self, f: &mut Frame, since: SystemTime, needs_action: bool) {
         let area = f.area();
         if area.is_empty() {
             return;
@@ -65,11 +65,20 @@ impl Scene {
                 Self::Cpp => cpp(i),
             })
             .collect::<Vec<_>>();
+        // Keep wrapping stable when the indicator appears or disappears.
+        let log_area = Rect {
+            width: area.width.saturating_sub(2).max(1),
+            ..area
+        };
         let logs = Paragraph::new(lines).wrap(Wrap { trim: false });
         let scroll = logs
-            .line_count(area.width)
+            .line_count(log_area.width)
             .saturating_sub(area.height as usize);
-        f.render_widget(logs.scroll((scroll as u16, 0)), area);
+        f.render_widget(logs.scroll((scroll as u16, 0)), log_area);
+        if needs_action {
+            let corner = Rect::new(area.right() - 1, area.bottom() - 1, 1, 1);
+            f.render_widget("●".green(), corner);
+        }
     }
 }
 

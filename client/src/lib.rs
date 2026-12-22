@@ -51,6 +51,23 @@ impl Drop for Connection {
 fn validate(event: Event) -> io::Result<Event> {
     if let Event::Table(t) = &event {
         let n = t.seats.len();
+        if let Some(p) = &t.pool
+            && (n > 2
+                || t.board.is_some()
+                || t.mahjong.is_some()
+                || !t.hand.is_empty()
+                || t.phase == Phase::Bidding
+                || (t.phase != Phase::Waiting && n != 2)
+                || p.breaker >= n
+                || p.solids.is_some_and(|s| s >= n)
+                || p.balls.iter().flatten().any(|b| {
+                    !(0.0..=pool::W).contains(&b.pos.0)
+                        || !(0.0..=pool::H).contains(&b.pos.1)
+                        || b.vel.length() > 2000.
+                }))
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "无效的球桌数据"));
+        }
         if let Some(b) = &t.board
             && (n > 2
                 || b.black >= n
@@ -71,6 +88,7 @@ fn validate(event: Event) -> io::Result<Event> {
             || t.turn >= n
             || t.landlord.is_some_and(|i| i >= n)
             || (t.board.is_none()
+                && t.pool.is_none()
                 && t.mahjong.is_none()
                 && t.phase.active()
                 && (n != 3 || t.hand.is_empty()))
@@ -97,15 +115,17 @@ enum Mode {
     Confirm,
 }
 
-const GAMES: [Game; 4] = [
+const GAMES: [Game; 5] = [
     Game::Landlord,
     Game::Gomoku,
     Game::Mahjong(MahjongRule::PushDown),
     Game::Mahjong(MahjongRule::BloodFlow),
+    Game::Pool,
 ];
 
 pub struct App {
     pub scene: Scene,
+    pub auto_disguise: bool,
     choosing_scene: bool,
     disguised_since: Option<SystemTime>,
     game: Option<Game>,
@@ -124,6 +144,8 @@ pub struct App {
     input: String,
     cursor: usize,
     point: Point,
+    cue: ui::billiards::Cue,
+    roll: Option<ui::billiards::Roll>,
     selected: BTreeSet<Card>,
     next_hint: usize,
     error: String,
@@ -135,6 +157,7 @@ impl App {
     pub fn new(address: String) -> Self {
         Self {
             scene: Scene::default(),
+            auto_disguise: false,
             choosing_scene: false,
             disguised_since: None,
             theme: theme::Theme::default(),
@@ -153,6 +176,8 @@ impl App {
             input: String::new(),
             cursor: 0,
             point: CENTER,
+            cue: Default::default(),
+            roll: None,
             selected: BTreeSet::new(),
             next_hint: 0,
             error: String::new(),
@@ -168,6 +193,7 @@ impl App {
                 rooms,
                 online,
             } => {
+                self.roll = None;
                 let current = self.rooms.get(self.room_index).map(|r| r.id);
                 self.all_rooms = rooms;
                 self.filter_rooms(current);
@@ -188,6 +214,12 @@ impl App {
                     self.input.clear();
                 }
                 let old = self.table.as_deref();
+                if t.pool.is_some()
+                    && old
+                        .is_none_or(|o| o.pool != t.pool || o.phase != t.phase || o.turn != t.turn)
+                {
+                    self.cue = Default::default();
+                }
                 if let Some(b) = &t.board
                     && old.is_none_or(|o| o.phase != t.phase)
                 {
@@ -218,6 +250,16 @@ impl App {
                     self.error.clear();
                 }
                 self.received = Instant::now();
+                match t.pool.as_ref().filter(|p| p.moving()) {
+                    None => self.roll = None,
+                    Some(p)
+                        if old.is_none_or(|o| o.id != t.id)
+                            || self.roll.as_ref().is_none_or(|r| r.view.shots != p.shots) =>
+                    {
+                        self.roll = Some(ui::billiards::Roll::new(p, self.received));
+                    }
+                    Some(_) => {}
+                }
                 self.table = Some(t);
             }
         }
@@ -248,6 +290,7 @@ impl App {
                     return Some(match game {
                         Game::Landlord => Action::Create,
                         Game::Gomoku => Action::CreateGomoku,
+                        Game::Pool => Action::CreatePool,
                         Game::Mahjong(rule) => Action::CreateMahjong(rule),
                     });
                 }
@@ -267,7 +310,7 @@ impl App {
                 Key::Down | Key::Right | Key::Char('j') => {
                     self.menu_index = (self.menu_index + 1) % GAMES.len()
                 }
-                Key::Enter | Key::Char('1'..='4') => {
+                Key::Enter | Key::Char('1'..='5') => {
                     if let Key::Char(n) = key {
                         self.menu_index = (n as u8 - b'1') as usize;
                     }
@@ -300,7 +343,27 @@ impl App {
         self.disguised_since.is_some()
     }
 
+    pub fn focus_lost(&mut self) {
+        self.cancel_charge();
+        if self.auto_disguise {
+            self.disguised_since.get_or_insert_with(SystemTime::now);
+        }
+    }
+
+    fn needs_action(&self) -> bool {
+        self.table.as_deref().is_some_and(|t| {
+            t.phase.active()
+                && !t.pool.as_ref().is_some_and(pool::Pool::moving)
+                && match &t.mahjong {
+                    // Exchange and missing-suit choices can be simultaneous.
+                    Some(m) => m.can_exchange || !m.choices.is_empty(),
+                    None => t.turn == t.me,
+                }
+        })
+    }
+
     pub fn key(&mut self, event: KeyEvent) -> Option<Action> {
+        self.cancel_charge();
         // Keep the cover independent of chat, dialogs and server-driven mode changes.
         if event.code == Key::F(8)
             || (matches!(event.code, Key::Char('g' | 'G'))
@@ -337,6 +400,9 @@ impl App {
         if self.choosing_scene {
             match event.code {
                 Key::Esc => self.choosing_scene = false,
+                Key::Char('a' | 'A') if event.kind == KeyEventKind::Press => {
+                    self.auto_disguise = !self.auto_disguise;
+                }
                 Key::Char(n @ '1'..='4') => {
                     self.scene = Scene::ALL[(n as u8 - b'1') as usize];
                     self.choosing_scene = false;
@@ -402,6 +468,7 @@ impl App {
             Key::Char('/') => self.mode = Mode::Chat,
             Key::Enter | Key::Char('r') if !t.phase.active() => return Some(Action::Ready),
             Key::Char('b') if !t.phase.active() => return Some(Action::Fill),
+            _ if t.pool.is_some() => return self.pool_key(key),
             _ if t.board.is_some() => return self.board_key(key),
             _ if t.mahjong.is_some() => return self.mahjong_key(key),
             Key::Char(c @ '0'..='3') if t.phase == Phase::Bidding && t.turn == t.me => {

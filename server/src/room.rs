@@ -1,3 +1,4 @@
+mod billiards;
 mod gomoku;
 mod mahjong;
 use rand::{Rng, seq::SliceRandom};
@@ -36,6 +37,7 @@ impl Player {
 pub struct Room {
     id: Id,
     board: Option<Board>,
+    pool: Option<billiards::Round>,
     mahjong: Option<mahjong::Round>,
     players: Vec<Player>,
     phase: Phase,
@@ -57,6 +59,7 @@ impl Room {
         Self {
             id,
             board: (game == Game::Gomoku).then(Board::default),
+            pool: (game == Game::Pool).then(billiards::Round::default),
             mahjong: match game {
                 Game::Mahjong(rule) => Some(mahjong::Round::new(rule)),
                 _ => None,
@@ -77,6 +80,7 @@ impl Room {
                 match game {
                     Game::Landlord => "房间已创建，三人准备后自动发牌",
                     Game::Gomoku => "两人准备后开局，黑棋先手",
+                    Game::Pool => "双人中八，两人准备后开球",
                     Game::Mahjong(_) => "四人准备后开局，无癞子，可碰杠不可吃",
                 }
                 .into(),
@@ -84,7 +88,9 @@ impl Room {
         }
     }
     fn game(&self) -> Game {
-        if self.board.is_some() {
+        if self.pool.is_some() {
+            Game::Pool
+        } else if self.board.is_some() {
             Game::Gomoku
         } else if let Some(m) = &self.mahjong {
             Game::Mahjong(m.rule)
@@ -111,6 +117,7 @@ impl Room {
         Table {
             id: self.id,
             board: self.board.clone(),
+            pool: self.pool.as_ref().map(|p| p.state.clone()),
             mahjong: self.mahjong.as_ref().map(|m| m.view(me)),
             me,
             phase: self.phase,
@@ -178,6 +185,9 @@ impl Room {
         }
     }
     fn reset(&mut self) {
+        if let Some(p) = &mut self.pool {
+            *p = billiards::Round::default();
+        }
         if let Some(m) = &mut self.mahjong {
             *m = mahjong::Round::new(m.rule);
         }
@@ -274,6 +284,7 @@ impl Room {
                     match self.game() {
                         Game::Landlord => self.deal(),
                         Game::Gomoku => self.start_gomoku(),
+                        Game::Pool => self.start_pool(),
                         Game::Mahjong(_) => self.start_mahjong(),
                     }
                 }
@@ -284,6 +295,7 @@ impl Room {
             }
             _ if self.mahjong.is_some() => return Err("当前阶段不能这样操作"),
             _ if i != self.turn => return Err("还没轮到你"),
+            action if self.pool.is_some() => return self.pool_action(action),
             Action::Place(point) if self.board.is_some() && self.phase == Phase::Playing => {
                 self.place(i, point)?;
             }
@@ -408,12 +420,17 @@ impl Room {
         self.note(format!("{} 率先出完，{}", self.name(winner), self.result));
     }
     pub fn tick(&mut self, now: Instant) -> bool {
+        if self.pool.as_ref().is_some_and(|p| p.state.moving()) {
+            return self.roll_pool(now);
+        }
         if !self.phase.active() || now < self.deadline {
             return false;
         }
         let i = self.turn;
         let bot = self.players[i].id.is_none();
-        let action = if let Some(m) = &self.mahjong {
+        let action = if let Some(p) = &self.pool {
+            billiards::choose(&p.state, i)
+        } else if let Some(m) = &self.mahjong {
             Action::Mahjong(m.choose())
         } else if let Some(board) = &self.board {
             Action::Place(gomoku::choose(board, i))

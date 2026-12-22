@@ -72,6 +72,8 @@ impl Palette {
                     "Enter 确认离开    其他键取消",
                 ],
             )
+        } else if app.table.as_ref().is_some_and(|t| t.pool.is_some()) {
+            (self.accent, &billiards::HELP[..5])
         } else if app.table.as_ref().is_some_and(|t| t.board.is_some()) {
             (
                 self.accent,
@@ -98,7 +100,7 @@ impl Palette {
             (
                 self.accent,
                 &[
-                    "1–4 选游戏   N 建房   Esc 返回",
+                    "1–5 选游戏   N 建房   Esc 返回",
                     "↑ ↓ 选择   Enter 加入   B 机器人",
                     "F2 切换配色  F7 场景  F8 伪装  其他键返回",
                 ],
